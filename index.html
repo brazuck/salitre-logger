@@ -122,11 +122,22 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:14px}
 .err{color:var(--bad);font-size:.85rem;word-break:break-word}
 .msg{margin-bottom:10px;padding:10px 12px;border:1px solid var(--warn);background:var(--zwarn);border-radius:10px;font-size:.9rem}
 .who{font-size:.8rem;color:var(--mute);margin:12px 0 0}
+.lbox.wide{max-width:520px;width:100%;text-align:left}
+textarea{width:100%;box-sizing:border-box;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:12px;resize:vertical}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85em;word-break:break-all}
 </style>
 </head>
 <body>
-<div id="login" class="login">
+<div id="setup" class="login" hidden>
+  <div class="lbox wide">
+    <h1>Configuração</h1>
+    <p>Cole a configuração web do seu projeto Firebase (Configurações do projeto, Seus apps, app da Web). Ela fica salva só neste navegador e não é enviada a ninguém.</p>
+    <textarea id="cfgText" rows="9" spellcheck="false" placeholder="const firebaseConfig = {&#10;  apiKey: &quot;...&quot;,&#10;  authDomain: &quot;...&quot;,&#10;  databaseURL: &quot;...&quot;,&#10;  projectId: &quot;...&quot;,&#10;  appId: &quot;...&quot;&#10;};"></textarea>
+    <button class="btn" id="btnSaveCfg">Salvar e continuar</button>
+    <p class="err" id="cfgErr"></p>
+  </div>
+</div>
+<div id="login" class="login" hidden>
   <div class="lbox">
     <h1>Gabinete do PC</h1>
     <p>Painel ao vivo. Entre com a sua conta Google para ver os dados.</p>
@@ -205,7 +216,7 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85em;word-brea
 <footer>
   <div class="chips" id="chips"></div>
   <p class="who">Conectado como <span id="user"></span>. Seu UID: <code id="uid"></code></p>
-  <div class="fb"><button class="btn" id="btnLogout">Sair</button></div>
+  <div class="fb"><button class="btn" id="btnLogout">Sair</button><button class="btn" id="btnCfg">Trocar configuração</button></div>
 </footer>
 </main>
 
@@ -214,15 +225,20 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getDatabase, ref, onValue, query, orderByKey, limitToLast, startAfter, get } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
 
-// ==== Cole aqui a configuração web do seu projeto Firebase (Configurações do projeto > Seus apps) ====
-// Estes valores não são segredos; quem protege os dados são as REGRAS do banco.
-const firebaseConfig = {
-  apiKey: "COLE_AQUI",
-  authDomain: "SEU-PROJETO.firebaseapp.com",
-  databaseURL: "https://SEU-PROJETO-default-rtdb.firebaseio.com",
-  projectId: "SEU-PROJETO",
-  appId: "COLE_AQUI"
-};
+// A configuração do Firebase NÃO fica neste arquivo: é pedida numa tela e guardada só neste navegador (localStorage).
+const CFG_KEY='monitor_firebase_cfg';
+const CFG_REQUIRED=['apiKey','authDomain','databaseURL','projectId'];
+const CFG_KNOWN=['apiKey','authDomain','databaseURL','projectId','storageBucket','messagingSenderId','appId','measurementId'];
+function loadCfg(){
+  try{const c=JSON.parse(localStorage.getItem(CFG_KEY)||'null');return c&&CFG_REQUIRED.every(k=>c[k])?c:null}
+  catch(e){return null}
+}
+function parseCfg(text){            // aceita o trecho copiado do console (objeto JS) ou um JSON
+  const c={},re=/["']?(\w+)["']?\s*:\s*["']([^"']+)["']/g;let m;
+  while((m=re.exec(text)))if(CFG_KNOWN.includes(m[1]))c[m[1]]=m[2].trim();
+  return c;
+}
+
 
 const $=id=>document.getElementById(id);
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -473,8 +489,7 @@ function render(d){
 
 
 // ------------------------------------------------------------------ Firebase
-const app=initializeApp(firebaseConfig);
-const auth=getAuth(app), db=getDatabase(app);
+let app=null, auth=null, db=null;
 const store=new Map();      // epoch -> [t, ti, rh, null, p, to, ro, pc]
 let lastKey=0, fetchedHours=0, lastLatest=null, unsub=null, histTimer=null, tickTimer=null, loading=false;
 
@@ -563,19 +578,40 @@ function start(){
   tickTimer=setInterval(()=>{tick();if(lastLatest)renderAlerts(toD(lastLatest))},1000);
 }
 
-onAuthStateChanged(auth,user=>{
-  if(!user){stop();$('login').hidden=false;$('app').hidden=true;return}
-  $('login').hidden=true;$('app').hidden=false;
-  $('user').textContent=user.email||user.displayName||'';
-  $('uid').textContent=user.uid;
-  start();
-  setTimeout(drawAll,50);
-});
+function boot(cfg){
+  try{
+    app=initializeApp(cfg);auth=getAuth(app);db=getDatabase(app);
+  }catch(e){
+    $('setup').hidden=false;$('cfgErr').textContent='Configuração inválida: '+e.message;return;
+  }
+  onAuthStateChanged(auth,user=>{
+    if(!user){stop();$('login').hidden=false;$('app').hidden=true;return}
+    $('login').hidden=true;$('app').hidden=false;
+    $('user').textContent=user.email||user.displayName||'';
+    $('uid').textContent=user.uid;
+    start();
+    setTimeout(drawAll,50);
+  });
+}
 $('btnLogin').addEventListener('click',()=>{
   $('loginErr').textContent='';
   signInWithPopup(auth,new GoogleAuthProvider()).catch(e=>{$('loginErr').textContent=e.code+': '+e.message});
 });
 $('btnLogout').addEventListener('click',()=>signOut(auth));
+$('btnSaveCfg').addEventListener('click',()=>{
+  const c=parseCfg($('cfgText').value);
+  const miss=CFG_REQUIRED.filter(k=>!c[k]);
+  if(miss.length){$('cfgErr').textContent='Faltam campos na configuração: '+miss.join(', ');return}
+  if(!/^https:\/\//.test(c.databaseURL)){$('cfgErr').textContent='O databaseURL precisa começar com https://';return}
+  try{localStorage.setItem(CFG_KEY,JSON.stringify(c))}
+  catch(e){$('cfgErr').textContent='Não foi possível salvar neste navegador (modo privado ou armazenamento bloqueado).';return}
+  $('cfgText').value='';$('cfgErr').textContent='';$('setup').hidden=true;boot(c);
+});
+$('btnCfg').addEventListener('click',()=>{
+  if(!confirm('Apagar a configuração salva neste navegador? Você precisará colar de novo.'))return;
+  try{localStorage.removeItem(CFG_KEY)}catch(e){}
+  location.reload();
+});
 
 legend($('leg1'),D1);legend($('leg2'),D2);legend($('leg3'),D3);
 attach($('c1'),$('tip1'),D1,O1);attach($('c2'),$('tip2'),D2,O2);attach($('c3'),$('tip3'),D3,O3);
@@ -585,6 +621,8 @@ document.querySelectorAll('#seg button').forEach(b=>b.addEventListener('click',(
   if(hours>fetchedHours)loadHistory(true);else rebuildRows();
 }));
 window.addEventListener('resize',drawAll);
+const savedCfg=loadCfg();
+if(savedCfg)boot(savedCfg);else $('setup').hidden=false;
 </script>
 </body>
 </html>
